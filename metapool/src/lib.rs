@@ -7,6 +7,8 @@
 // [NEP-129](https://github.com/nearprotocol/NEPs/pull/129)
 // see also pub fn get_contract_info
 const CONTRACT_NAME: &str = "Metapool";
+/// Largest yocto shortfall of the NSLP NEAR leg that is attributed to rounding.
+const NSLP_ROUNDING_DUST_YOCTO: u128 = 1_000;
 const CONTRACT_VERSION: &str = "2.0.0";
 const DEFAULT_WEB_APP_URL: &str = "https://metapool.app";
 const DEFAULT_AUDITOR_ACCOUNT_ID: &str = "auditors.near";
@@ -827,7 +829,18 @@ impl MetaPool {
             to_remove >= near_value_of_st_near,
             "inconsistency NTR<STR+UTR"
         );
-        let near_to_remove = to_remove - near_value_of_st_near;
+        let mut near_to_remove = to_remove - near_value_of_st_near;
+        // The NEAR leg is computed by difference from two floored valuations, so it can exceed
+        // what the NSLP holds by a few yocto (e.g. when the pool holds only stNEAR and
+        // `available` is 0). Settle that dust from the pool instead of panicking on the
+        // subtraction below. Anything larger is a real inconsistency and still panics.
+        if near_to_remove > nslp_account.available {
+            assert!(
+                near_to_remove - nslp_account.available <= NSLP_ROUNDING_DUST_YOCTO,
+                "inconsistency NTR>available"
+            );
+            near_to_remove = nslp_account.available;
+        }
 
         //update user account
         //remove first from stNEAR in the pool, proportional to shares being burned
