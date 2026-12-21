@@ -653,10 +653,11 @@ impl MetaPool {
 
         //compute how many nears are the st_near valued at
         let nears_out = self.amount_from_stake_shares(st_near_to_sell);
-        let swap_fee_basis_points =
-            self.internal_get_discount_basis_points(nslp_account.available, nears_out);
-        assert!(swap_fee_basis_points < 10000, "inconsistency d>1");
-        let fee = apply_pct(swap_fee_basis_points, nears_out);
+        // integral of the discount curve over the pool-level range this trade spans, not a
+        // single point-rate applied to the whole amount -- see internal_get_swap_fee_amount for
+        // why (splitting a large liquid_unstake into several otherwise paid less total fee).
+        let fee = self.internal_get_swap_fee_amount(nslp_account.available, nears_out);
+        assert!(fee < nears_out, "inconsistency d>1");
 
         let near_to_receive = nears_out - fee;
         assert!(

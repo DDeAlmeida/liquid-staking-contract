@@ -447,6 +447,74 @@ impl MetaPool {
         return self.nslp_max_discount_basis_points - proportional_bp as u16;
     }
 
+    /// Total swap fee (in NEAR) for a liquid-unstake that removes `nears_requested` from a pool
+    /// that currently holds `available_near`.
+    ///
+    /// internal_get_discount_basis_points() gives the *marginal* rate at a single pool level --
+    /// correct for pricing an infinitesimal trade, or for display (nslp_get_discount_basis_points
+    /// / nslp_current_discount_basis_points). Applying that single point-rate (computed at the
+    /// *post*-trade, most-depleted pool level) to the *entire* traded amount, as the previous
+    /// implementation did, overcharges a trade relative to the fee the discount curve actually
+    /// describes: every NEAR in the trade is charged the worst rate reached, not the rate at the
+    /// pool level it was actually removed from. That gap is exploitable: splitting one large
+    /// liquid_unstake into many smaller calls lets all but the last sliver see a less-depleted
+    /// (lower-fee) pool, so the total fee paid shrinks toward the curve's true integral the finer
+    /// the split -- extracting more value from the NSLP/treasury/operator/developers than the fee
+    /// schedule intends, for the same total NEAR removed.
+    ///
+    /// This computes the fee as the exact integral of the (piecewise-linear) discount curve over
+    /// the pool-level range the trade actually spans, so the total fee for one trade of size N
+    /// equals (up to integer rounding) the sum of the fees for any way of splitting it into
+    /// smaller trades back-to-back.
+    pub fn internal_get_swap_fee_amount(
+        &self,
+        available_near: u128,
+        nears_requested: u128,
+    ) -> u128 {
+        if available_near <= nears_requested {
+            // draining (or over-draining) the pool in one shot: unchanged from before -- flat
+            // worst-case rate on the whole amount. A trade this large cannot be split into a
+            // sequence of smaller same-direction trades that each succeed (each would itself hit
+            // this same branch, or the final one would), so there is no splitting gap to close here.
+            return apply_pct(self.nslp_max_discount_basis_points, nears_requested);
+        }
+
+        let target = self.nslp_liquidity_target;
+        let max_bp = self.nslp_max_discount_basis_points as u128;
+        let min_bp = self.nslp_min_discount_basis_points as u128;
+        let range_bp = max_bp - min_bp;
+
+        // the trade moves the pool level down from `available_near` to `near_after`
+        let near_after = available_near - nears_requested; // >= 0 here
+        let lo = near_after;
+        let hi = available_near;
+
+        let mut fee_near = U256::zero();
+
+        // segment where the pool level is still inside the linear ramp [0, target]
+        let lin_lo = lo;
+        let lin_hi = std::cmp::min(hi, target);
+        if lin_lo < lin_hi {
+            let width = lin_hi - lin_lo;
+            // the rate is linear in the pool level, so its average over [lin_lo, lin_hi] is
+            // exactly its value at the midpoint -- no need for the squared terms a direct
+            // integral would otherwise need, and no risk of overflow from squaring a
+            // NEAR-balance-scale number.
+            let mid = lin_lo + (lin_hi - lin_lo) / 2;
+            let bp_at_mid = max_bp - (U256::from(range_bp) * U256::from(mid) / U256::from(target)).as_u128();
+            fee_near += U256::from(bp_at_mid) * U256::from(width);
+        }
+
+        // segment where the pool level is already at/above target: flat min rate
+        let flat_lo = std::cmp::max(lo, target);
+        if flat_lo < hi {
+            let width = hi - flat_lo;
+            fee_near += U256::from(min_bp) * U256::from(width);
+        }
+
+        return (fee_near / U256::from(10_000u128)).as_u128();
+    }
+
     /// NEAR/stNEAR SWAP functions
     /// return how much NEAR you can get by selling x stNEAR
     pub(crate) fn internal_get_near_amount_sell_stnear(
@@ -456,10 +524,8 @@ impl MetaPool {
     ) -> u128 {
         //compute how many nears are the st_near valued at
         let nears_out = self.amount_from_stake_shares(st_near_to_sell);
-        let swap_fee_basis_points =
-            self.internal_get_discount_basis_points(available_near, nears_out);
-        assert!(swap_fee_basis_points < 10000, "inconsistency d>1");
-        let fee = apply_pct(swap_fee_basis_points, nears_out);
+        let fee = self.internal_get_swap_fee_amount(available_near, nears_out);
+        assert!(fee < nears_out, "inconsistency d>1");
         return (nears_out - fee).into(); //when stNEAR is sold user pays a swap fee (the user skips the waiting period)
 
         // env::log(
