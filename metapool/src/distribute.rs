@@ -379,6 +379,17 @@ impl MetaPool {
                     }
                 }
             }
+        } else {
+            // internal_get_staking_pool_requiring_unstake found no pool that actually needs
+            // unstaking: `extra` and `sp_inx` are both left at their zeroed defaults, which is
+            // indistinguishable from "pool 0 needs exactly 0". Falling through with
+            // unstake_from_orders still at its optimistic default (the full epoch_unstake_orders)
+            // would force an unstake of that whole amount from pool 0 regardless -- unbalancing
+            // it for no reason, and resetting its unstk_req_epoch_height (on_staking_pool_unstake
+            // sets it unconditionally on every successful unstake), which restarts the unlock
+            // wait for every already-pending delayed-unstake claim against that pool. There is
+            // nothing to unstake this round.
+            unstake_from_orders = 0;
         }
 
         if unstake_from_orders + unstake_from_rebalance > 10 * TGAS as u128 {
