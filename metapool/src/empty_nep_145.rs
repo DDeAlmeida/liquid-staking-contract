@@ -38,6 +38,16 @@ impl MetaPool {
         if env::attached_deposit() > required {
             Promise::new(env::predecessor_account_id()).transfer(env::attached_deposit() - required);
         }
+        if required > 0 {
+            // `required` (STORAGE_COST_YOCTOS) stays in the contract's real NEAR balance until
+            // storage_unregister refunds it, but it is not stNEAR-backing or protocol-fee
+            // income, so it must be reflected in contract_account_balance too. Without this,
+            // extra_balance_accumulated() (real balance - contract_account_balance) counts every
+            // registered account's storage reserve as "extra" protocol-fee balance, and
+            // transfer_extra_balance_accumulated() sweeps it to the operator -- leaving the real
+            // balance short of what storage_unregister later needs to refund.
+            self.contract_account_balance += required;
+        }
         // return current balance state
         StorageBalance {
             total: U128::from(STORAGE_COST_YOCTOS),
@@ -65,7 +75,9 @@ impl MetaPool {
                 self.accounts.remove(&env::predecessor_account_id()).is_some()
                 ,"INCONSISTENCY - account does not exists now"
             );
-            // return storage yoctos
+            // return storage yoctos -- mirror the credit storage_deposit recorded, or this
+            // account's reserve looks like real balance has to cover but accounting never held.
+            self.contract_account_balance -= STORAGE_COST_YOCTOS;
             Promise::new(env::predecessor_account_id()).transfer(STORAGE_COST_YOCTOS);
         };
         true
