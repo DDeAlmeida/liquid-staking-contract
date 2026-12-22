@@ -62,6 +62,26 @@ impl MetaPool {
         if !sp.is_empty() {
             panic!("sp is not empty")
         }
+        // distribute_rewards() captures a staking pool's *position* in this Vec (sp_inx) when
+        // it starts an async query, and its callback (on_get_sp_total_balance) later indexes
+        // back into self.staking_pools[sp_inx] to apply the result -- it does not re-look-up
+        // the pool by account_id. staking_pools.remove() below shifts every later pool's index
+        // down by one, so if any OTHER pool anywhere in the list has an outstanding callback
+        // in flight (busy_lock == true) when a removal happens here, that callback's captured
+        // index can end up pointing at a different pool once this fn returns. The callback
+        // would then apply the real queried pool's reward delta to that unrelated pool's
+        // accounting, inflating total_for_staking/total_actually_staked (and the stNEAR share
+        // price) with no NEAR behind it -- distribute_rewards() is permissionless, so anyone
+        // can put a pool into this in-flight state; only the removal itself needs the
+        // operator/owner role. Checking only the pool being removed for busy_lock (via
+        // is_empty() above) does not catch this, since the race is about *other* pools' in-
+        // flight callbacks, not this one's own state. Require nothing in the whole list to be
+        // busy before any index shifts.
+        assert!(
+            self.staking_pools.iter().all(|p| !p.busy_lock),
+            "cannot remove a staking pool while another one has an operation in flight -- \
+             removing now would shift pool indices out from under its pending callback"
+        );
         self.staking_pools.remove(inx as usize);
     }
 

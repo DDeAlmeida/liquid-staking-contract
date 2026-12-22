@@ -676,6 +676,7 @@ impl MetaPool {
         )
         .then(ext_self_owner::on_get_sp_total_balance(
             inx,
+            sp.account_id.clone(),
             //promise params
             &env::current_account_id(),
             NO_DEPOSIT,
@@ -723,6 +724,7 @@ impl MetaPool {
     pub fn on_get_sp_total_balance(
         &mut self,
         sp_inx: usize,
+        expected_account_id: AccountId,
         #[callback] total_balance: U128String,
     ) {
         //we enter here after asking the staking-pool how much do we have staked (plus rewards)
@@ -731,6 +733,27 @@ impl MetaPool {
         //new_total_balance has the new staked amount for this pool
         let new_total_balance: u128;
         let sp = &mut self.staking_pools[sp_inx];
+
+        // Defense-in-depth: remove_staking_pool() is now blocked while any pool has a pending
+        // callback (see the guard there), which is what actually prevents sp_inx from ending
+        // up stale. This check is a second line of defense against the same hazard -- e.g. if
+        // that guard is ever weakened later -- so this callback can never apply one pool's
+        // reward delta to a different pool's accounting. If the pool at sp_inx is no longer
+        // the one this callback actually queried, do nothing to it at all: do not touch its
+        // busy_lock, staked, or rewards. The pool this callback really queried keeps its own
+        // busy_lock set in that case, which just leaves it needing an operator to clear it --
+        // far better than silently crediting a stranger pool with a bogus reward.
+        if sp.account_id != expected_account_id {
+            log!(
+                "on_get_sp_total_balance: pool at index {} is now @{}, not the expected @{} -- \
+                 a removal must have shifted indices while this callback was in flight. \
+                 Ignoring this result rather than applying it to the wrong pool.",
+                sp_inx,
+                sp.account_id,
+                expected_account_id
+            );
+            return;
+        }
 
         //WARN: This is a callback after-cross-contract-call method
         //busy locks must be saved false in the state, this method SHOULD NOT PANIC
